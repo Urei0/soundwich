@@ -4,6 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f2f5fa">
   <title>みんなのコメント広場</title>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -29,6 +30,10 @@
     h1 {
       text-align: center;
       margin-bottom: 8px;
+    }
+
+    h2 {
+      margin-top: 0;
     }
 
     .description {
@@ -59,6 +64,11 @@
       font: inherit;
     }
 
+    input:focus, textarea:focus {
+      outline: 2px solid #3478d4;
+      border-color: transparent;
+    }
+
     textarea {
       height: 110px;
       resize: vertical;
@@ -74,6 +84,10 @@
       border-radius: 7px;
       font-size: 16px;
       cursor: pointer;
+    }
+
+    button:hover {
+      background: #2866ba;
     }
 
     button:disabled {
@@ -98,6 +112,7 @@
 
     .comment-content {
       white-space: pre-wrap;
+      line-height: 1.6;
     }
 
     .comment-date {
@@ -109,30 +124,74 @@
     #status {
       font-size: 14px;
       margin-top: 10px;
+      overflow-wrap: anywhere;
+    }
+
+    .success {
+      color: #15945b;
+    }
+
+    .error {
+      color: #d33c3c;
+    }
+
+    .loading {
+      color: #778397;
+      text-align: center;
+      padding: 20px 0;
+    }
+
+    .empty {
+      color: #98a2b3;
+      text-align: center;
+      padding: 20px 0;
+    }
+
+    .refresh {
+      width: auto;
+      padding: 8px 15px;
+      font-size: 13px;
+      margin: 0;
+    }
+
+    .list-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
     }
   </style>
 </head>
 
 <body>
+
 <main>
+
   <h1>みんなのコメント広場</h1>
+
   <p class="description">
     自由にコメントを投稿してください！
   </p>
 
   <section class="panel">
+
     <h2>コメントを投稿</h2>
 
     <form id="commentForm">
+
       <label for="name">名前</label>
+
       <input
         id="name"
+        type="text"
         maxlength="30"
         required
+        autocomplete="nickname"
         placeholder="名前を入力"
       >
 
       <label for="content">コメント</label>
+
       <textarea
         id="content"
         maxlength="500"
@@ -143,120 +202,290 @@
       <button id="submitButton" type="submit">
         投稿する
       </button>
+
     </form>
 
-    <p id="status" role="status"></p>
+    <p id="status" role="status" aria-live="polite"></p>
+
   </section>
 
   <section class="panel">
-    <h2>投稿されたコメント</h2>
-    <div id="comments">読み込み中...</div>
+
+    <div class="list-header">
+      <h2>投稿されたコメント</h2>
+
+      <button
+        class="refresh"
+        id="refreshButton"
+        type="button"
+      >
+        更新
+      </button>
+    </div>
+
+    <div id="comments" aria-live="polite">
+      <p class="loading">読み込み中...</p>
+    </div>
+
   </section>
+
 </main>
 
 <script>
-  // ここに自分のSupabase情報を設定
-  const SUPABASE_URL = "https://drcrmdgtpiuizahbvplo.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_s7DTbrYP1AkPpwWHvTK1wg_XE627bsF";
+  "use strict";
 
-  const supabase = window.supabase.createClient(
-    SUPABASE_URL,
-    SUPABASE_KEY
-  );
+  // =====================================
+  // Supabase設定
+  // =====================================
+
+  const SUPABASE_URL =
+    "https://drcrmdgtpiuizahbvplo.supabase.co";
+
+  const SUPABASE_KEY =
+    "sb_publishable_s7DTbrYP1AkPpwWHvTK1wg_XE627bsF";
+
+  // =====================================
+  // Supabase接続
+  // =====================================
 
   const form = document.getElementById("commentForm");
-  const status = document.getElementById("status");
+  const statusArea = document.getElementById("status");
   const commentsArea = document.getElementById("comments");
   const submitButton = document.getElementById("submitButton");
+  const refreshButton = document.getElementById("refreshButton");
 
-  // コメント一覧を取得
-  async function loadComments() {
-    commentsArea.textContent = "読み込み中...";
+  let supabaseClient = null;
+  let posting = false;
+  let loading = false;
 
-    const { data, error } = await supabase
-      .from("comments")
-      .select("id, name, content, created_at")
-      .order("created_at", { ascending: false })
-      .limit(100);
+  function setStatus(message, type = "") {
+    statusArea.textContent = message;
+    statusArea.className = type;
+  }
 
-    if (error) {
-      commentsArea.textContent =
-        "読み込みに失敗しました: " + error.message;
-      return;
-    }
-
+  function showError(message) {
     commentsArea.replaceChildren();
 
-    if (data.length === 0) {
-      commentsArea.textContent = "まだコメントはありません。";
-      return;
+    const p = document.createElement("p");
+    p.className = "error";
+    p.textContent = message;
+
+    commentsArea.appendChild(p);
+  }
+
+  function init() {
+    if (!window.supabase) {
+      showError(
+        "Supabaseのライブラリを読み込めませんでした。"
+      );
+      return false;
     }
 
-    for (const item of data) {
-      const article = document.createElement("article");
-      article.className = "comment";
+    if (
+      !SUPABASE_URL.startsWith("https://") ||
+      SUPABASE_KEY.startsWith("ここに") ||
+      !SUPABASE_KEY.startsWith("sb_publishable_")
+    ) {
+      showError(
+        "SupabaseのURLまたはPublishable keyを設定してください。"
+      );
+      return false;
+    }
 
-      const name = document.createElement("div");
-      name.className = "comment-name";
-      name.textContent = item.name;
+    try {
+      supabaseClient = window.supabase.createClient(
+        SUPABASE_URL,
+        SUPABASE_KEY
+      );
 
-      const content = document.createElement("div");
-      content.className = "comment-content";
-      content.textContent = item.content;
+      return true;
 
-      const date = document.createElement("div");
-      date.className = "comment-date";
-      date.textContent = new Date(
-        item.created_at
-      ).toLocaleString("ja-JP");
-
-      article.append(name, content, date);
-      commentsArea.appendChild(article);
+    } catch (error) {
+      showError("接続設定エラー: " + error.message);
+      return false;
     }
   }
 
+  // =====================================
+  // コメント一覧取得
+  // =====================================
+
+  async function loadComments() {
+
+    if (!supabaseClient || loading) {
+      return;
+    }
+
+    loading = true;
+
+    commentsArea.replaceChildren();
+
+    const loadingText = document.createElement("p");
+    loadingText.className = "loading";
+    loadingText.textContent = "読み込み中...";
+
+    commentsArea.appendChild(loadingText);
+
+    refreshButton.disabled = true;
+
+    try {
+
+      const { data, error } = await supabaseClient
+        .from("comments")
+        .select("id, name, content, created_at")
+        .order("created_at", { ascending: false })
+        .limit(100);
+
+      if (error) {
+        throw error;
+      }
+
+      commentsArea.replaceChildren();
+
+      if (!data || data.length === 0) {
+
+        const empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = "まだコメントはありません。";
+
+        commentsArea.appendChild(empty);
+
+        return;
+      }
+
+      for (const item of data) {
+
+        const article = document.createElement("article");
+        article.className = "comment";
+
+        const name = document.createElement("div");
+        name.className = "comment-name";
+        name.textContent = item.name;
+
+        const content = document.createElement("div");
+        content.className = "comment-content";
+        content.textContent = item.content;
+
+        const date = document.createElement("div");
+        date.className = "comment-date";
+
+        const parsedDate = new Date(item.created_at);
+
+        date.textContent = Number.isNaN(parsedDate.getTime())
+          ? ""
+          : parsedDate.toLocaleString("ja-JP");
+
+        article.append(name, content, date);
+
+        commentsArea.appendChild(article);
+      }
+
+    } catch (error) {
+
+      console.error("コメント取得エラー:", error);
+
+      showError(
+        "読み込みに失敗しました: " + error.message
+      );
+
+    } finally {
+
+      loading = false;
+      refreshButton.disabled = false;
+
+    }
+  }
+
+  // =====================================
   // コメント投稿
+  // =====================================
+
   form.addEventListener("submit", async (event) => {
+
     event.preventDefault();
 
+    if (!supabaseClient || posting) {
+      return;
+    }
+
     const name = document.getElementById("name").value.trim();
+
     const content = document.getElementById("content").value.trim();
 
     if (!name || !content) {
-      status.textContent = "名前とコメントを入力してください。";
+      setStatus(
+        "名前とコメントを入力してください。",
+        "error"
+      );
       return;
     }
 
     if (name.length > 30 || content.length > 500) {
-      status.textContent = "文字数が上限を超えています。";
+      setStatus(
+        "文字数が上限を超えています。",
+        "error"
+      );
       return;
     }
 
+    posting = true;
     submitButton.disabled = true;
-    status.textContent = "投稿中...";
+    setStatus("投稿中...");
 
-    const { error } = await supabase
-      .from("comments")
-      .insert({
-        name: name,
-        content: content
-      });
+    try {
 
-    submitButton.disabled = false;
+      const { error } = await supabaseClient
+        .from("comments")
+        .insert({
+          name: name,
+          content: content
+        });
 
-    if (error) {
-      status.textContent = "投稿に失敗しました: " + error.message;
-      return;
+      if (error) {
+        throw error;
+      }
+
+      document.getElementById("content").value = "";
+
+      setStatus("投稿しました！", "success");
+
+      await loadComments();
+
+    } catch (error) {
+
+      console.error("コメント投稿エラー:", error);
+
+      setStatus(
+        "投稿に失敗しました: " + error.message,
+        "error"
+      );
+
+    } finally {
+
+      posting = false;
+      submitButton.disabled = false;
+
     }
 
-    status.textContent = "投稿しました！";
-    document.getElementById("content").value = "";
-
-    await loadComments();
   });
 
-  // 最初に一覧を読み込む
-  loadComments();
+  // =====================================
+  // 更新ボタン
+  // =====================================
+
+  refreshButton.addEventListener("click", () => {
+    loadComments();
+  });
+
+  // =====================================
+  // 起動
+  // =====================================
+
+  if (init()) {
+    loadComments();
+  }
+
 </script>
+
 </body>
 </html>
